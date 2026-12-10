@@ -1,0 +1,7 @@
+build*/
+.cache/
+compile_commands.json
+*.pwp
+.vscode/
+.idea/
+.DS_Store

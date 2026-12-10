@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux GCC 13
+            os: ubuntu-24.04
+            cxx: g++-13
+          - name: Linux Clang 19
+            os: ubuntu-24.04
+            cxx: clang++-19
+            install: clang-19
+          - name: macOS Apple Clang
+            os: macos-15
+            cxx: clang++
+          - name: Windows MSVC
+            os: windows-2022
+            cxx: cl
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install compiler
+        if: matrix.install
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.install }}
+
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DPATCHWRIGHT_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build --build-config Release --output-on-failure
+
+  sanitizers:
+    name: Linux Clang 19, ASan + UBSan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install compiler
+        run: sudo apt-get update && sudo apt-get install -y clang-19
+
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_COMPILER=clang++-19
+          -DPATCHWRIGHT_SANITIZE=ON
+          -DPATCHWRIGHT_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  cli-smoke-test:
+    name: CLI round trip
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPATCHWRIGHT_BUILD_TESTS=OFF
+          cmake --build build --parallel
+
+      - name: Diff, inspect and apply a patch
+        run: |
+          tar cf v1.tar -C /usr/include/c++ .
+          cp -r /usr/include/c++ edited
+          echo "// changed" >> "$(find edited -name vector -type f | head -n 1)"
+          tar cf v2.tar -C edited .
+          ./build/patchwright diff v1.tar v2.tar update.pwp
+          ./build/patchwright info update.pwp
+          ./build/patchwright apply v1.tar update.pwp out.tar
+          cmp out.tar v2.tar
