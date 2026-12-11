@@ -19,6 +19,30 @@ $ patchwright apply assets-v1.pak update.pwp assets-v2.pak
 wrote assets-v2.pak (12.4 MiB), verified, in 15.9 ms
 ```
 
+## Why
+
+Shipping an update to a mobile game or an embedded device has the same shape: the client
+already holds almost every byte of the new version. Re-downloading whole asset packs costs
+players mobile data and time, costs the publisher CDN traffic, and over a slow radio link
+(drones, IoT) turns a seconds-long update into minutes.
+
+Existing tools did not fit an embedded update path. bsdiff builds a suffix array and needs
+memory many times the file size, which hurts on multi-gigabyte packs. General-purpose delta
+tools are command-line programs first, with large dependencies and no simple, defensive API
+for applying a patch that came over the network. patchwright is designed to live inside a
+game client or a device updater: one small library with no dependencies, deterministic
+output, and an apply step that treats every patch as untrusted input.
+
+## Typical pipeline
+
+1. **Build server:** after building version N, diff every changed asset pack or firmware image
+   against version N-1 and upload the patches next to the full files.
+2. **Client:** download the patch, apply it to the installed file, check the result against
+   the hash stored in the patch, then atomically replace the old file. If anything fails,
+   fall back to downloading the full file.
+3. **Inspection:** `patchwright info` shows what a patch reuses and what it adds, which helps
+   find content changes that blow up update size, such as a re-encoded texture atlas.
+
 ## Features
 
 - **Content-defined chunking.** Chunk boundaries come from the data itself (a Gear rolling
@@ -121,6 +145,21 @@ All integers are unsigned LEB128 varints unless noted.
 | new_hash | u64 LE | `hash64` of the result |
 | op_count | varint | number of ops that follow |
 | ops | | `0x00 old_offset length` = COPY, `0x01 length bytes…` = INSERT |
+
+## Design decisions
+
+- **Content-defined chunks, not fixed blocks.** rsync-style fixed blocks lose alignment after
+  the first inserted byte and need a rolling hash at every offset. CDC boundaries move with
+  the content, so one pass over each file is enough.
+- **Hashes find candidates, bytes decide.** A hash hit is always confirmed with a byte
+  comparison, so patch correctness never depends on the hash function.
+- **Whole files in memory (v1).** Simple and fast for files up to a few hundred megabytes,
+  which covers typical asset packs and firmware images. Streaming is next on the roadmap.
+- **No compression inside the format (v1).** Inserted data is stored raw, so the transport
+  (HTTP, CDN) or a later zstd stage can compress it. This keeps apply simple and fast.
+- **Integrity, not authenticity.** `hash64` detects corruption and wrong base files. It is not
+  a cryptographic signature: sign patches in your update pipeline if they cross a network you
+  do not trust.
 
 ## Building
 
