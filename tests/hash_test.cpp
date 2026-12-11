@@ -46,3 +46,31 @@ TEST(Hash64, SingleBitFlipChangesHash) {
 
 }  // namespace
 }  // namespace patchwright
+
+namespace patchwright {
+namespace {
+
+TEST(Hasher64, IncrementalMatchesOneShot) {
+    const auto data = test::random_bytes(10'000, 4);
+    const auto expected = hash64(data);
+    for (std::size_t piece : {1U, 3U, 7U, 8U, 9U, 64U, 1000U, 4099U}) {
+        Hasher64 hasher(data.size());
+        for (std::size_t pos = 0; pos < data.size(); pos += piece) {
+            const auto n = std::min(piece, data.size() - pos);
+            hasher.update(std::span<const std::byte>(data).subspan(pos, n));
+        }
+        EXPECT_EQ(hasher.finish(), expected) << "piece size " << piece;
+    }
+}
+
+TEST(Hasher64, EmptyUpdatesDoNotChangeResult) {
+    const auto data = test::random_bytes(100, 5);
+    Hasher64 hasher(data.size());
+    hasher.update({});
+    hasher.update(data);
+    hasher.update({});
+    EXPECT_EQ(hasher.finish(), hash64(data));
+}
+
+}  // namespace
+}  // namespace patchwright

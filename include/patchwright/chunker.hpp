@@ -13,9 +13,9 @@ namespace patchwright {
 /// edit. `avg_size` must be a power of two and
 /// `min_size < avg_size < max_size`.
 struct ChunkerOptions {
-    std::size_t min_size = 2 * 1024;
-    std::size_t avg_size = 8 * 1024;
-    std::size_t max_size = 64 * 1024;
+    std::size_t min_size = 256;
+    std::size_t avg_size = 1024;
+    std::size_t max_size = 8 * 1024;
 };
 
 struct Chunk {
