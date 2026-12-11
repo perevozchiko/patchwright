@@ -7,11 +7,8 @@
 #include <unordered_map>
 
 #include "byte_io.hpp"
+#include "compression.hpp"
 #include "patchwright/hash.hpp"
-
-#if PATCHWRIGHT_HAS_ZSTD
-#include <zstd.h>
-#endif
 
 namespace patchwright {
 namespace {
@@ -229,41 +226,6 @@ std::vector<Op> compute_ops(std::span<const std::byte> old_data,
 }
 
 // ---------------------------------------------------------------------------
-// Compression
-// ---------------------------------------------------------------------------
-
-#if PATCHWRIGHT_HAS_ZSTD
-
-std::vector<std::byte> zstd_compress(std::span<const std::byte> data, int level) {
-    level = std::clamp(level, ZSTD_minCLevel(), ZSTD_maxCLevel());
-    std::vector<std::byte> out(ZSTD_compressBound(data.size()));
-    const std::size_t written =
-        ZSTD_compress(out.data(), out.size(), data.data(), data.size(), level);
-    if (ZSTD_isError(written) != 0U) {
-        return {};
-    }
-    out.resize(written);
-    return out;
-}
-
-std::expected<std::vector<std::byte>, Error> zstd_decompress(std::span<const std::byte> data,
-                                                             std::uint64_t expected_size) {
-    const unsigned long long frame_size = ZSTD_getFrameContentSize(data.data(), data.size());
-    if (frame_size == ZSTD_CONTENTSIZE_ERROR || frame_size == ZSTD_CONTENTSIZE_UNKNOWN ||
-        frame_size != expected_size) {
-        return std::unexpected(Error::decompression_failed);
-    }
-    std::vector<std::byte> out(static_cast<std::size_t>(expected_size));
-    const std::size_t written = ZSTD_decompress(out.data(), out.size(), data.data(), data.size());
-    if (ZSTD_isError(written) != 0U || written != out.size()) {
-        return std::unexpected(Error::decompression_failed);
-    }
-    return out;
-}
-
-#endif
-
-// ---------------------------------------------------------------------------
 // Parsing
 // ---------------------------------------------------------------------------
 
@@ -378,7 +340,7 @@ public:
             h.body_size > std::numeric_limits<std::size_t>::max()) {
             return std::unexpected(Error::decompression_failed);
         }
-        auto body = zstd_decompress(parsed.raw_body_, h.body_size);
+        auto body = detail::zstd_decompress(parsed.raw_body_, h.body_size);
         if (!body) {
             return std::unexpected(body.error());
         }
@@ -573,7 +535,7 @@ std::vector<std::byte> make_patch(std::span<const std::byte> old_data,
     std::vector<std::byte> compressed;
 #if PATCHWRIGHT_HAS_ZSTD
     if (options.compression == Compression::zstd && !body.empty()) {
-        compressed = zstd_compress(body, options.zstd_level);
+        compressed = detail::zstd_compress(body, options.zstd_level);
         if (!compressed.empty() && compressed.size() < body.size()) {
             flags |= kFlagZstd;
         }

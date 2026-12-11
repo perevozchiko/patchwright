@@ -4,7 +4,7 @@
 #include <filesystem>
 #include <span>
 
-namespace patchwright::tools {
+namespace patchwright {
 
 /// Read-only memory mapping of a whole file. Large files are paged in by the
 /// OS on demand, so diffing and applying do not need them to fit in RAM.
@@ -32,4 +32,4 @@ private:
 #endif
 };
 
-}  // namespace patchwright::tools
+}  // namespace patchwright

@@ -14,6 +14,7 @@ endif()
 add_executable(patchwright-tests
     byte_io_test.cpp
     chunker_test.cpp
+    directory_test.cpp
     hash_test.cpp
     patch_test.cpp)
 target_link_libraries(patchwright-tests PRIVATE patchwright::patchwright GTest::gtest_main)

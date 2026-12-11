@@ -1,4 +1,4 @@
-#include "mapped_file.hpp"
+#include "patchwright/mapped_file.hpp"
 
 #include <system_error>
 #include <utility>
@@ -17,7 +17,7 @@
 #include <cerrno>
 #endif
 
-namespace patchwright::tools {
+namespace patchwright {
 
 #ifdef _WIN32
 
@@ -148,4 +148,4 @@ MappedFile::~MappedFile() {
     release();
 }
 
-}  // namespace patchwright::tools
+}  // namespace patchwright

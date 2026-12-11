@@ -108,3 +108,14 @@ jobs:
           ./build/patchwright info update.pwp
           ./build/patchwright apply v1.tar update.pwp out.tar
           cmp out.tar v2.tar
+
+      - name: Diff and apply a directory tree
+        run: |
+          cp -rL /usr/include/c++ base
+          cp -r base changed
+          echo "// changed" >> "$(find changed -name vector -type f | head -n 1)"
+          mkdir changed/new-dir && echo "new file" > changed/new-dir/added.txt
+          ./build/patchwright diff base changed tree.pwp
+          ./build/patchwright info tree.pwp
+          ./build/patchwright apply base tree.pwp tree-out
+          diff -r tree-out changed

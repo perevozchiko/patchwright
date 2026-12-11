@@ -14,13 +14,12 @@
 #include <system_error>
 #include <vector>
 
-#include "mapped_file.hpp"
 #include "patchwright/patchwright.hpp"
 
 namespace {
 
 namespace fs = std::filesystem;
-using patchwright::tools::MappedFile;
+using patchwright::MappedFile;
 using Clock = std::chrono::steady_clock;
 
 constexpr std::string_view kUsage = R"(patchwright - content-defined binary delta patches
@@ -31,6 +30,9 @@ Usage:
   patchwright info  <patch>
   patchwright --version
 
+<old> and <new> are files or directories. For two directories, one patch
+covers the whole tree: changed, added, moved and removed files.
+
 Diff options:
   --avg-chunk <bytes>  average chunk size, a power of two (default 1024);
                        smaller chunks find more matches, larger ones diff faster
@@ -39,7 +41,8 @@ Diff options:
 
 Input files are memory-mapped and output is streamed to disk, so files do not
 need to fit in RAM. `apply` writes to a temporary file next to <out> and
-renames it only after the result is verified.
+renames it only after the result is verified. For a directory patch, <out>
+must not exist yet and is created with the whole new tree.
 )";
 
 [[noreturn]] void fail(std::string_view message) {
@@ -118,6 +121,37 @@ T parse_number(std::string_view text) {
     return value;
 }
 
+int diff_directories(const fs::path& old_dir, const fs::path& new_dir, const fs::path& patch_path,
+                     const patchwright::DiffOptions& options) {
+    fs::path temp_path = patch_path;
+    temp_path += ".partial";
+    const auto start = Clock::now();
+    std::optional<FileSink> sink(std::in_place, temp_path);
+    auto stats = patchwright::make_directory_patch(old_dir, new_dir, *sink, options);
+    const bool written = sink->close();
+    sink.reset();
+
+    std::error_code ec;
+    if (!stats || !written) {
+        fs::remove(temp_path, ec);
+        fail(stats ? std::format("cannot write '{}'", temp_path.string())
+                   : stats.error().message());
+    }
+    fs::remove(patch_path, ec);
+    fs::rename(temp_path, patch_path);
+
+    const double ratio = stats->new_tree_size == 0
+                             ? 0.0
+                             : 100.0 * static_cast<double>(stats->patch_size) /
+                                   static_cast<double>(stats->new_tree_size);
+    std::cout << std::format(
+        "files: {} unchanged, {} patched, {} moved, {} added, {} removed\n"
+        "patch: {} ({:.2f}% of new tree, {}), built in {:.1f} ms\n",
+        stats->unchanged, stats->patched, stats->moved, stats->added, stats->removed,
+        human_size(stats->patch_size), ratio, human_size(stats->new_tree_size), ms_since(start));
+    return EXIT_SUCCESS;
+}
+
 int cmd_diff(const std::vector<std::string_view>& args) {
     patchwright::DiffOptions options;
     std::vector<std::string_view> files;
@@ -146,6 +180,13 @@ int cmd_diff(const std::vector<std::string_view>& args) {
     if (files.size() != 3) {
         fail("diff expects <old> <new> <patch>");
     }
+    const bool old_is_dir = fs::is_directory(files[0]);
+    if (old_is_dir != fs::is_directory(files[1])) {
+        fail("diff expects two files or two directories");
+    }
+    if (old_is_dir) {
+        return diff_directories(files[0], files[1], files[2], options);
+    }
 
     const auto old_file = map_file(files[0]);
     const auto new_file = map_file(files[1]);
@@ -173,8 +214,18 @@ int cmd_apply(const std::vector<std::string_view>& args) {
     if (args.size() != 3) {
         fail("apply expects <old> <patch> <out>");
     }
-    const auto old_file = map_file(args[0]);
     const auto patch_file = map_file(args[1]);
+    if (patchwright::is_directory_patch(patch_file.bytes())) {
+        const auto start = Clock::now();
+        auto stats = patchwright::apply_directory_patch(args[0], patch_file.bytes(), args[2]);
+        if (!stats) {
+            fail(stats.error().message());
+        }
+        std::cout << std::format("wrote {} ({} files, {}), verified, in {:.1f} ms\n", args[2],
+                                 stats->files, human_size(stats->bytes), ms_since(start));
+        return EXIT_SUCCESS;
+    }
+    const auto old_file = map_file(args[0]);
     const fs::path out_path(args[2]);
     fs::path temp_path = out_path;
     temp_path += ".partial";
@@ -209,6 +260,25 @@ int cmd_info(const std::vector<std::string_view>& args) {
         fail("info expects <patch>");
     }
     const auto patch = map_file(args[0]);
+    if (patchwright::is_directory_patch(patch.bytes())) {
+        auto dir = patchwright::read_directory_patch_info(patch.bytes());
+        if (!dir) {
+            fail(dir.error().message());
+        }
+        std::cout << std::format(
+            "directory patch, format version {}\n"
+            "files          : {} ({})\n"
+            "unchanged      : {}\n"
+            "patched        : {}\n"
+            "moved          : {}\n"
+            "added          : {}\n"
+            "file list      : {}, stored {}{}\n"
+            "patch size     : {}\n",
+            dir->version, dir->files, human_size(dir->total_size), dir->unchanged, dir->patched,
+            dir->moved, dir->added, human_size(dir->metadata_size), human_size(dir->metadata_stored),
+            dir->compressed ? " (zstd)" : "", human_size(patch.bytes().size()));
+        return EXIT_SUCCESS;
+    }
     auto info = patchwright::read_patch_info(patch.bytes());
     if (!info) {
         fail(patchwright::to_string(info.error()));

@@ -36,16 +36,21 @@ deterministic output, and an apply step that treats every patch as untrusted inp
 
 ## Typical pipeline
 
-1. **Build server:** after building version N, diff every changed asset pack or firmware image
-   against version N-1 and upload the patches next to the full files.
-2. **Client:** download the patch, apply it to the installed file, check the result against
-   the hash stored in the patch, then atomically replace the old file. If anything fails,
-   fall back to downloading the full file.
+1. **Build server:** after building version N, diff the whole build directory against version
+   N-1 (`patchwright diff build-41/ build-42/ 41-to-42.pwp`) and upload one patch next to the
+   full build.
+2. **Client:** download the patch and apply it to the installed version. The new version is
+   built next to the old one and every file is checked against the hash stored in the patch;
+   then the client switches to it (A/B slots on a device, a directory swap in a game launcher).
+   If anything fails, nothing is left behind and the client falls back to a full download.
 3. **Inspection:** `patchwright info` shows what a patch reuses and what it adds, which helps
    find content changes that blow up update size, such as a re-encoded texture atlas.
 
 ## Features
 
+- **Whole build directories.** One patch covers a directory tree: changed files are patched,
+  unchanged ones cost a few bytes, moved and renamed files are found by content or by
+  file name, removed files are dropped. Executable bits are kept.
 - **Content-defined chunking.** Chunk boundaries come from the data itself (a Gear rolling
   hash with normalized chunking, as in FastCDC), so inserting or deleting bytes only affects
   the chunks around the edit. Moved and reordered blocks are still found.
@@ -102,6 +107,19 @@ Datasets and scripts are in [`bench/`](bench): `prepare_datasets.sh` downloads t
 and generates the asset pack, `run_benchmarks.sh` runs all tools and prints the table above.
 Measured on a 4-core x86-64 Linux machine, release build with GCC 13.
 
+### Directory updates
+
+Two real releases of a Python package with native code, numpy 2.1.0 and 2.1.1 unpacked (819
+files, 52.5 MiB):
+
+| | Size | Time |
+| :--- | ---: | ---: |
+| Full download (wheel) | 15.3 MiB | |
+| Directory patch | **324 KiB** | build 1.0 s, apply 0.12 s |
+
+The patch reuses 797 unchanged files, patches 15, finds 5 that moved with the renamed
+`dist-info` directory and adds 2. Applying it needs 28 MiB of memory.
+
 ## Command line
 
 ```
@@ -109,6 +127,18 @@ patchwright diff  [--avg-chunk <bytes>] [--level <1-22>] [--no-compress] <old> <
 patchwright apply <old> <patch> <out>
 patchwright info  <patch>
 patchwright --version
+```
+
+`<old>` and `<new>` are two files or two directories. For directories, `apply` creates `<out>`
+with the whole new tree; it must not exist yet.
+
+```
+$ patchwright diff numpy-2.1.0/ numpy-2.1.1/ update.pwp
+files: 797 unchanged, 15 patched, 5 moved, 2 added, 0 removed
+patch: 323.6 KiB (0.60% of new tree, 52.5 MiB), built in 983.9 ms
+
+$ patchwright apply numpy-2.1.0/ update.pwp numpy-new/
+wrote numpy-new/ (819 files, 52.5 MiB), verified, in 124.8 ms
 ```
 
 `--avg-chunk` sets the average chunk size (default 1024 bytes). Smaller chunks find more
@@ -173,6 +203,16 @@ FetchContent_MakeAvailable(patchwright)
 target_link_libraries(my_game PRIVATE patchwright::patchwright)
 ```
 
+For a whole tree, `make_directory_patch` writes the patch to any `OutputSink`, and
+`apply_directory_patch` builds the new tree:
+
+```cpp
+auto stats = patchwright::apply_directory_patch("game/v41", patch, "game/v42");
+if (!stats) {
+    log_error("update rejected: {}", stats.error().message());  // game/v42 was not created
+}
+```
+
 ## How it works
 
 1. The old file is split into content-defined chunks, and each chunk is indexed by its hash.
@@ -214,6 +254,33 @@ sizes, no `ADD`) are still read.
 | INSERT | `0x01 length bytes…` | the bytes as given |
 | ADD | `0x02 old_offset length differences…` | `old[i] + difference[i]` modulo 256 |
 
+### Directory patch format, version 1
+
+```
+"PWDR" version=1 | file patches, back to back | file list | trailer
+```
+
+The file list comes last, so the file patches can be streamed out while the list is collected,
+the same way zip puts its central directory at the end. The 37-byte trailer holds the list's
+offset, its size before and after compression, its `hash64`, a flags byte (bit 0: zstd) and
+`PWDR` again. The list is a varint file count followed by one entry per file, sorted by path:
+
+| Field | Encoding | Meaning |
+| :--- | :--- | :--- |
+| path | varint length + UTF-8 | relative, `/`-separated |
+| kind | u8 | `0` copy the source, `1` apply a file patch to the source |
+| source | u8 | `0` none (new file), `1` same path, `2` the path that follows |
+| flags | u8 | bit 0: executable |
+| size, hash | varint, u64 LE | size and `hash64` of the resulting file |
+| source path | varint length + UTF-8 | only when source is `2` |
+| patch size | varint | only for kind `1`; file patches are stored in list order |
+
+Files of the old tree that no entry mentions are not carried over. Every path is checked before
+anything is written: no absolute paths, `..`, `.`, empty components, backslashes or colons, no
+duplicates, and no file that is also another file's directory. The list hash covers every path,
+and each file's own hash covers its contents, so any corruption is caught before the new tree
+is used.
+
 ## Design decisions
 
 - **Content-defined chunks, not fixed blocks.** rsync-style fixed blocks lose alignment after
@@ -229,6 +296,13 @@ sizes, no `ADD`) are still read.
   allocate without limit.
 - **Small chunks by default.** 1 KiB average chunks find many more matches in binaries than
   the 8 KiB used in v1, for an index that is still a fraction of the file size.
+- **A directory patch builds a new tree instead of editing the old one.** Updating in place
+  leaves a half-updated install if the process dies or a file is locked. Building next to the
+  old version needs disk space for both, but the old version stays usable until the switch,
+  which is how A/B firmware slots and most game launchers already work.
+- **Each file is patched against one old file.** Patching across files would compress better
+  (a single tar diff of the numpy example is 309 KiB instead of 324 KiB), but per-file patches
+  keep memory bounded by the largest file and let apply skip unchanged files entirely.
 - **Integrity, not authenticity.** `hash64` detects corruption and wrong base files. It is not
   a cryptographic signature: sign patches in your update pipeline if they cross a network you
   do not trust.
@@ -252,7 +326,6 @@ UndefinedBehaviorSanitizer. CI runs GCC, Clang, Apple Clang and MSVC, plus a san
 
 ## Roadmap
 
-- Multi-file manifests: patch a whole build directory, skip unchanged files
 - Better alignment for native code, to close the gap to bsdiff on executables
 - Patch chains (v1 → v2 → v3) and choosing the cheapest path on the client
 - Python bindings for build pipelines

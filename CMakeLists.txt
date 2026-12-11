@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(patchwright
-    VERSION 0.2.0
+    VERSION 0.3.0
     DESCRIPTION "Content-defined binary delta patches for game assets and firmware updates"
     LANGUAGES CXX)
 
@@ -22,7 +22,10 @@ include(cmake/Warnings.cmake)
 
 add_library(patchwright
     src/chunker.cpp
+    src/compression.cpp
+    src/directory.cpp
     src/hash.cpp
+    src/mapped_file.cpp
     src/patch.cpp)
 add_library(patchwright::patchwright ALIAS patchwright)
 
@@ -54,7 +57,7 @@ if(PATCHWRIGHT_SANITIZE)
 endif()
 
 if(PATCHWRIGHT_BUILD_TOOLS)
-    add_executable(patchwright-cli tools/main.cpp tools/mapped_file.cpp)
+    add_executable(patchwright-cli tools/main.cpp)
     set_target_properties(patchwright-cli PROPERTIES OUTPUT_NAME patchwright)
     target_link_libraries(patchwright-cli PRIVATE patchwright::patchwright)
     target_compile_definitions(patchwright-cli PRIVATE PATCHWRIGHT_VERSION="${PROJECT_VERSION}")
