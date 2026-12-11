@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-24.04
+            cmake_args: >-
+              -DCMAKE_CXX_COMPILER=g++-13
+              "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc"
+          - target: macos-arm64
+            os: macos-15
+            cmake_args: -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3
+          - target: windows-x86_64
+            os: windows-2022
+            cmake_args: >-
+              -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+              -DCMAKE_POLICY_DEFAULT_CMP0091=NEW
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        shell: bash
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DPATCHWRIGHT_VENDOR_ZSTD=ON
+          -DPATCHWRIGHT_BUILD_TESTS=OFF
+          -DPATCHWRIGHT_WARNINGS_AS_ERRORS=ON
+          ${{ matrix.cmake_args }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Package
+        shell: bash
+        run: |
+          name="patchwright-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          if [ -f build/Release/patchwright.exe ]; then
+            exe="dist/$name/patchwright.exe"
+            cp build/Release/patchwright.exe "$exe"
+          else
+            exe="dist/$name/patchwright"
+            cp build/patchwright "$exe"
+          fi
+          "$exe" --version
+          # Round trip with the binary that ships.
+          head -c 3000000 /dev/urandom > old.bin
+          { head -c 1000000 old.bin; printf 'changed'; tail -c 1500000 old.bin; } > new.bin
+          "$exe" diff old.bin new.bin update.pwp
+          "$exe" apply old.bin update.pwp out.bin
+          cmp out.bin new.bin
+          cp README.md LICENSE "dist/$name/"
+          cd dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a "$name.zip" "$name" > /dev/null
+          else
+            tar czf "$name.tar.gz" "$name"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --repo "$GITHUB_REPOSITORY"
+          --title "patchwright $GITHUB_REF_NAME"
+          --generate-notes
